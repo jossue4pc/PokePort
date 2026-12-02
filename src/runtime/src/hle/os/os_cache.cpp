@@ -1,5 +1,6 @@
 // Data/instruction/locked cache maintenance HLE.
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -147,6 +148,37 @@ bool CopyGuestRange(uint32_t dstAddr, uint32_t srcAddr, uint32_t len, const char
     }
 }
 
+// The locked cache is 16 KiB at 0xE0000000. memory.cpp backs a whole 1 MiB page there for speed, so the
+// mapping alone does not catch a transfer that runs past the real cache.
+constexpr uint32_t kLockedCacheBase = 0xE0000000u;
+constexpr uint32_t kLockedCacheSize = 16u * 1024u;
+
+bool InLockedCache(uint32_t addr, uint32_t len)
+{
+    return addr >= kLockedCacheBase
+        && static_cast<uint64_t>(addr - kLockedCacheBase) + len <= kLockedCacheSize;
+}
+
+// A locked-cache DMA whose cache side is outside the 16 KiB cache, or whose RAM side is not guest memory,
+// does nothing useful on console. On host it used to walk through memory: PokePark's LCLoadData loop
+// (0x80208920, 4 KiB per LCLoadBlocks) was seen running ~159000 times with a corrupted block counter,
+// copying into whatever was mapped and dumping the CPU state on every miss until the game hung. Such
+// transfers are now dropped without touching memory, and reported a few times only.
+bool CheckLockedCacheTransfer(const char* opName, uint32_t lcAddr, uint32_t ramAddr, uint32_t len)
+{
+    if (len == 0 || (InLockedCache(lcAddr, len) && ::Memory::Contains(ramAddr, len))) {
+        return true;
+    }
+    static std::atomic<uint32_t> s_dropped{0};
+    const uint32_t n = s_dropped.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 4 || (n & (n - 1)) == 0) {
+        RT_LOG(RT_TAG_OS) << opName << ": dropped transfer lc=0x" << std::hex << lcAddr << " ram=0x" << ramAddr
+                  << " len=0x" << len << std::dec << " (outside the locked cache or guest memory; " << n
+                  << " dropped so far)" << std::endl;
+    }
+    return false;
+}
+
 } // namespace
 
 extern "C" void DCZeroRange_HLE_801a16e4(CpuContext* ctx)
@@ -175,6 +207,9 @@ extern "C" void LCLoadBlocks_HLE_801a1894(CpuContext* ctx)
     const uint32_t srcAddr = static_cast<uint32_t>(ctx->gpr[4]);
     const uint32_t blocks = DecodeLcBlockCount(static_cast<uint32_t>(ctx->gpr[5]));
     const uint32_t len = blocks * kCacheOpLineSize;
+    if (!CheckLockedCacheTransfer("LCLoadBlocks", dstAddr, srcAddr, len)) {
+        return;
+    }
     if (CopyGuestRange(dstAddr, srcAddr, len, "LCLoadBlocks")) {
         // RAM->LC loads are DMA reads on console, but the destination range is
         // still a guest RAM alias as far as the runtime is concerned; notify it
@@ -189,6 +224,9 @@ extern "C" void LCStoreBlocks_HLE_801a18b8(CpuContext* ctx)
     const uint32_t srcAddr = static_cast<uint32_t>(ctx->gpr[4]);
     const uint32_t blocks = DecodeLcBlockCount(static_cast<uint32_t>(ctx->gpr[5]));
     const uint32_t len = blocks * kCacheOpLineSize;
+    if (!CheckLockedCacheTransfer("LCStoreBlocks", srcAddr, dstAddr, len)) {
+        return;
+    }
     if (CopyGuestRange(dstAddr, srcAddr, len, "LCStoreBlocks")) {
         // LC->RAM stores are DMA writes on console; no flush follows them.
         GxNotifyGuestRamDmaWrite(dstAddr, len);
@@ -200,7 +238,8 @@ extern "C" uint32_t LCStoreData_HLE_801a18dc(CpuContext* ctx)
     const uint32_t dstAddr = static_cast<uint32_t>(ctx->gpr[3]);
     const uint32_t srcAddr = static_cast<uint32_t>(ctx->gpr[4]);
     const uint32_t len = static_cast<uint32_t>(ctx->gpr[5]);
-    if (CopyGuestRange(dstAddr, srcAddr, len, "LCStoreData") && len != 0) {
+    if (CheckLockedCacheTransfer("LCStoreData", srcAddr, dstAddr, len)
+        && CopyGuestRange(dstAddr, srcAddr, len, "LCStoreData") && len != 0) {
         GxNotifyGuestRamDmaWrite(dstAddr, len);
     }
 
