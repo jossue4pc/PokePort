@@ -95,8 +95,12 @@ $S.FrameModes    = [ordered]@{
 }
 
 $RepoApi = 'https://api.github.com/repos/jossue4pc/PokePort/releases/latest'
-# Test hook: point the update check at another endpoint (e.g. a local server with a fake release).
+$RepoWeb = 'https://github.com/jossue4pc/PokePort'
+$RepoRaw = 'https://raw.githubusercontent.com/jossue4pc/PokePort'
+# Test hooks: point the update check at other endpoints (e.g. a local server with a fake release).
 if ($env:POKEPORT_UPDATE_API) { $RepoApi = $env:POKEPORT_UPDATE_API }
+if ($env:POKEPORT_UPDATE_WEB) { $RepoWeb = $env:POKEPORT_UPDATE_WEB }
+if ($env:POKEPORT_UPDATE_RAW) { $RepoRaw = $env:POKEPORT_UPDATE_RAW }
 $VersionFile = Join-Path $Root 'VERSION'
 $LocalVersion = $(if (Test-Path $VersionFile) { (Get-Content -LiteralPath $VersionFile -Raw).Trim() } else { '0.0.0' })
 $UpdateScript = Join-Path $PSScriptRoot 'Update-PokePort.ps1'
@@ -608,54 +612,119 @@ function ConvertFrom-ReleaseNotes([string]$Markdown) {
 $script:latestRelease = $null
 $script:updateTask = $null
 $script:updateManual = $false
+$script:updateStage = ''
+$script:updateApiError = ''
+$script:updateTag = ''
+$script:updateExtras = $null
 $updateTimer = New-Object Windows.Threading.DispatcherTimer
 $updateTimer.Interval = [TimeSpan]::FromMilliseconds(200)
+
+function New-UpdateClient([bool]$Json) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $client = New-Object Net.Http.HttpClient
+    $client.Timeout = [TimeSpan]::FromSeconds(15)
+    $client.DefaultRequestHeaders.UserAgent.ParseAdd('PokePort-launcher/' + $LocalVersion)
+    if ($Json) { $client.DefaultRequestHeaders.Accept.ParseAdd('application/vnd.github+json') }
+    return $client
+}
+
+function Get-TaskError($Task) {
+    if ($Task.Exception) { return $Task.Exception.GetBaseException().Message }
+    return 'timeout'
+}
 
 function Start-UpdateCheck([bool]$Manual) {
     if ($script:updateTask) { return }
     $script:updateManual = $Manual
     if ($Manual) { $ui.CheckUpdatesButton.Content = $S.Checking; $ui.CheckUpdatesButton.IsEnabled = $false }
     try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        $client = New-Object Net.Http.HttpClient
-        $client.Timeout = [TimeSpan]::FromSeconds(15)
-        $client.DefaultRequestHeaders.UserAgent.ParseAdd('PokePort-launcher/' + $LocalVersion)
-        $client.DefaultRequestHeaders.Accept.ParseAdd('application/vnd.github+json')
-        $script:updateTask = $client.GetStringAsync($RepoApi)
+        $script:updateStage = 'api'
+        $script:updateTask = (New-UpdateClient $true).GetStringAsync($RepoApi)
         $updateTimer.Start()
     } catch {
         Complete-UpdateCheck $null $_.Exception.Message
     }
 }
 
-function Complete-UpdateCheck($Json, [string]$ErrorText) {
-    $updateTimer.Stop()
-    $script:updateTask = $null
-    if ($env:POKEPARK_LAUNCHER_SNAPSHOT) {
-        try { Complete-UpdateCheckCore $Json $ErrorText } finally { Save-Snapshot }
-        return
+# The GitHub API allows 60 requests an hour per IP address without an account, and players behind a shared
+# address (many home connections share one) hit "403 rate limit exceeded". When the API fails, the release
+# is found on the website instead, which has no such limit: /releases/latest redirects to /releases/tag/<tag>;
+# the ZIP, its .sha256 and the notes have fixed addresses.
+function Start-WebFallback([string]$ApiError) {
+    $script:updateApiError = $ApiError
+    try {
+        $script:updateStage = 'web'
+        $script:updateTask = (New-UpdateClient $false).GetAsync("$RepoWeb/releases/latest", [Net.Http.HttpCompletionOption]::ResponseHeadersRead)
+    } catch {
+        Complete-UpdateCheck $null "$ApiError / $($_.Exception.Message)"
     }
-    Complete-UpdateCheckCore $Json $ErrorText
 }
 
-function Complete-UpdateCheckCore($Json, [string]$ErrorText) {
+function Receive-WebFallback($Response) {
+    $path = $Response.RequestMessage.RequestUri.AbsolutePath
+    $Response.Dispose()
+    if ($path -match '/releases/tag/(v?[0-9][^/]*)$') {
+        $tag = [Uri]::UnescapeDataString($Matches[1])
+    } else {
+        # No release published yet: /releases/latest stays on the releases list.
+        Complete-UpdateCheck $null $script:updateApiError
+        return
+    }
+    $script:updateTag = $tag
+    $client = New-UpdateClient $false
+    $script:updateExtras = @(
+        $client.GetStringAsync("$RepoRaw/$tag/docs/release-notes/$tag.md"),
+        $client.GetStringAsync("$RepoWeb/releases/download/$tag/PokePort-$tag.zip.sha256")
+    )
+    $script:updateStage = 'extras'
+    $script:updateTask = [Threading.Tasks.Task]::WhenAll([Threading.Tasks.Task[]]$script:updateExtras)
+}
+
+function Complete-WebFallback {
+    $tag = $script:updateTag
+    $notes, $shaFile = $script:updateExtras
+    $body = $(if ($notes.Status -eq 'RanToCompletion') { $notes.Result } else { "PokePort $tag" })
+    $sha = ''
+    if ($shaFile.Status -eq 'RanToCompletion' -and $shaFile.Result -match '^\s*([0-9a-fA-F]{64})') { $sha = $Matches[1].ToLowerInvariant() }
+    $release = [pscustomobject]@{
+        Tag = $tag; Body = $body; Url = "$RepoWeb/releases/download/$tag/PokePort-$tag.zip"; Sha256 = $sha
+    }
+    Complete-UpdateCheck $null $null $release
+}
+
+function Complete-UpdateCheck($Json, [string]$ErrorText, $Release = $null) {
+    $updateTimer.Stop()
+    $script:updateTask = $null
+    $script:updateStage = ''
+    $script:updateExtras = $null
+    if ($env:POKEPARK_LAUNCHER_SNAPSHOT) {
+        try { Complete-UpdateCheckCore $Json $ErrorText $Release } finally { Save-Snapshot }
+        return
+    }
+    Complete-UpdateCheckCore $Json $ErrorText $Release
+}
+
+function Complete-UpdateCheckCore($Json, [string]$ErrorText, $Release) {
     $ui.CheckUpdatesButton.Content = $S.CheckUpdates
     $ui.CheckUpdatesButton.IsEnabled = -not $script:process
     if ($ErrorText) {
         if ($script:updateManual) { [Windows.MessageBox]::Show($window, ($S.CheckFailed -f $ErrorText), $S.Title) | Out-Null }
         return
     }
-    try { $release = $Json | ConvertFrom-Json } catch { if ($script:updateManual) { [Windows.MessageBox]::Show($window, ($S.CheckFailed -f 'JSON'), $S.Title) | Out-Null }; return }
-    $asset = @($release.assets | Where-Object { $_.name -like 'PokePort-*.zip' }) | Select-Object -First 1
-    if (-not $asset) { if ($script:updateManual) { [Windows.MessageBox]::Show($window, ($S.UpToDate -f "v$LocalVersion"), $S.Title) | Out-Null }; return }
-    $sha = ''
-    if ($asset.PSObject.Properties['digest'] -and $asset.digest -like 'sha256:*') { $sha = $asset.digest.Substring(7) }
-    $script:latestRelease = [pscustomobject]@{
-        Tag = [string]$release.tag_name; Body = [string]$release.body; Url = [string]$asset.browser_download_url; Sha256 = $sha
+    if (-not $Release) {
+        try { $data = $Json | ConvertFrom-Json } catch { if ($script:updateManual) { [Windows.MessageBox]::Show($window, ($S.CheckFailed -f 'JSON'), $S.Title) | Out-Null }; return }
+        $asset = @($data.assets | Where-Object { $_.name -like 'PokePort-*.zip' }) | Select-Object -First 1
+        if (-not $asset) { if ($script:updateManual) { [Windows.MessageBox]::Show($window, ($S.UpToDate -f "v$LocalVersion"), $S.Title) | Out-Null }; return }
+        $sha = ''
+        if ($asset.PSObject.Properties['digest'] -and $asset.digest -like 'sha256:*') { $sha = $asset.digest.Substring(7) }
+        $Release = [pscustomobject]@{
+            Tag = [string]$data.tag_name; Body = [string]$data.body; Url = [string]$asset.browser_download_url; Sha256 = $sha
+        }
     }
-    $isNewer = (ConvertTo-VersionObject $release.tag_name) -gt (ConvertTo-VersionObject $LocalVersion)
-    if ($isNewer -and ($script:updateManual -or $script:skippedVersion -ne $release.tag_name)) {
-        $ui.UpdateText.Text = $S.NewVersion -f $release.tag_name
+    $script:latestRelease = $Release
+    $isNewer = (ConvertTo-VersionObject $Release.Tag) -gt (ConvertTo-VersionObject $LocalVersion)
+    if ($isNewer -and ($script:updateManual -or $script:skippedVersion -ne $Release.Tag)) {
+        $ui.UpdateText.Text = $S.NewVersion -f $Release.Tag
         $ui.UpdateBanner.Visibility = 'Visible'
     } elseif ($script:updateManual) {
         [Windows.MessageBox]::Show($window, ($S.UpToDate -f "v$LocalVersion"), $S.Title) | Out-Null
@@ -665,11 +734,25 @@ function Complete-UpdateCheckCore($Json, [string]$ErrorText) {
 $updateTimer.Add_Tick({
     $task = $script:updateTask
     if (-not $task -or -not $task.IsCompleted) { return }
-    if ($task.IsFaulted -or $task.IsCanceled) {
-        $message = $(if ($task.Exception) { $task.Exception.GetBaseException().Message } else { 'timeout' })
-        Complete-UpdateCheck $null $message
-    } else {
-        Complete-UpdateCheck $task.Result $null
+    $failed = $task.IsFaulted -or $task.IsCanceled
+    switch ($script:updateStage) {
+        'api' {
+            if ($failed) { Start-WebFallback (Get-TaskError $task) } else { Complete-UpdateCheck $task.Result $null }
+        }
+        'web' {
+            if ($failed) {
+                Complete-UpdateCheck $null "$($script:updateApiError) / $(Get-TaskError $task)"
+            } elseif (-not $task.Result.IsSuccessStatusCode) {
+                $code = [int]$task.Result.StatusCode
+                $task.Result.Dispose()
+                Complete-UpdateCheck $null "$($script:updateApiError) / HTTP $code"
+            } else {
+                Receive-WebFallback $task.Result
+            }
+        }
+        # Notes and checksum are optional: a failed one does not stop the update.
+        'extras' { Complete-WebFallback }
+        default { Complete-UpdateCheck $null 'internal' }
     }
 })
 
