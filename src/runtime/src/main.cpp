@@ -98,7 +98,11 @@ std::atomic<uint32_t> g_producerWaitPolls{0}; // ~1 per ms the guest thread bloc
 namespace {
 
 void ServiceGuestTimingDuringAuroraFrameWait() {
-    if (GxWorker::OnWorker()) {
+    // Aurora calls this from any thread that blocks on its render worker (its FIFO processor, frame
+    // interpolation, the GX worker), not only the guest thread. The pumps below run guest callbacks
+    // on the guest stack and touch the alarm queue and other single-threaded guest state, so only
+    // the guest thread may run them (upstream WiiCompiled #411).
+    if (GxWorker::OnWorker() || !OS_HLE_OnGuestThread()) {
         return;
     }
     g_producerWaitPolls.fetch_add(1, std::memory_order_relaxed);
@@ -1339,6 +1343,8 @@ static void TerminateHandler() {
 
 // Runtime entry point: loads the configuration, brings up aurora and runs the game.
 int RuntimeMain(int argc, char** argv) {
+    // Guest code (all guest threads, as fibers) runs on this thread; see OS_HLE_MarkGuestThread.
+    OS_HLE_MarkGuestThread();
     // Must run before the transcript duplicates stdout/stderr: it decides what
     // those descriptors are mirrored to now that the products are GUI-subsystem.
     AttachParentConsoleForDiagnostics();

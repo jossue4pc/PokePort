@@ -449,7 +449,8 @@ void VI_HLE_PollRetrace(CpuContext* ctx) {
 }
 
 void VI_HLE_ProcessRetracesDeferred(int maxToProcess) {
-    if (maxToProcess <= 0 || !OS_HLE_InterruptsEnabled()) {
+    if (maxToProcess <= 0 || !OS_HLE_DeferredPumpAllowed("VI_HLE_ProcessRetracesDeferred")
+        || !OS_HLE_InterruptsEnabled()) {
         return;
     }
 

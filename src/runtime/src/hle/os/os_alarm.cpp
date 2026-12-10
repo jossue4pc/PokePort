@@ -406,7 +406,8 @@ extern "C" void OS_HLE_ProcessAlarms(int maxToProcess)
 
 extern "C" void OS_HLE_ProcessAlarmsDeferred(int maxToProcess)
 {
-    if (maxToProcess <= 0 || !OS_HLE_InterruptsEnabled()) {
+    if (maxToProcess <= 0 || !OS_HLE_DeferredPumpAllowed("OS_HLE_ProcessAlarmsDeferred")
+        || !OS_HLE_InterruptsEnabled()) {
         return;
     }
 

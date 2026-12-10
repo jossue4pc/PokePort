@@ -27,6 +27,14 @@ void Audio_HLE_Poll(CpuContext* ctx);
 // arbitrary translated function.
 void Audio_HLE_PollDeferred();
 bool OS_HLE_InterruptsEnabled() noexcept;
+// The thread that runs guest code (guest threads are fibers on it). The deferred pumps below run
+// guest callbacks on the guest stack and touch single-threaded guest state, so they may only run
+// there; Aurora also calls its wait callback from its own threads. RuntimeMain marks the thread;
+// before that (tests, tools) every thread counts. OS_HLE_DeferredPumpAllowed reports and counts
+// a refused off-thread call.
+void OS_HLE_MarkGuestThread() noexcept;
+bool OS_HLE_OnGuestThread() noexcept;
+bool OS_HLE_DeferredPumpAllowed(const char* pump) noexcept;
 extern "C" void OS_HLE_ProcessAlarmsDeferred(int maxToProcess);
 extern "C" void OS_HLE_BeginDeferredGuestCallbacks();
 extern "C" void OS_HLE_EndDeferredGuestCallbacks();

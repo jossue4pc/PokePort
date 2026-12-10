@@ -105,6 +105,39 @@ bool OS_HLE_InterruptsEnabled() noexcept
     return g_interrupts_enabled.load(std::memory_order_acquire);
 }
 
+namespace {
+constinit thread_local bool t_guestThread = false;
+std::atomic<bool> g_guestThreadMarked{false};
+std::atomic<uint32_t> g_offThreadPumps{0};
+} // namespace
+
+void OS_HLE_MarkGuestThread() noexcept
+{
+    t_guestThread = true;
+    g_guestThreadMarked.store(true, std::memory_order_release);
+}
+
+bool OS_HLE_OnGuestThread() noexcept
+{
+    return t_guestThread || !g_guestThreadMarked.load(std::memory_order_acquire);
+}
+
+bool OS_HLE_DeferredPumpAllowed(const char* pump) noexcept
+{
+    if (OS_HLE_OnGuestThread()) {
+        return true;
+    }
+    // Running alarm, retrace or audio callbacks here would execute guest code on the guest stack
+    // while the guest thread is still running: both corrupt each other's frames and registers
+    // (PokePark: LCLoadData's block counter overwritten with audio data, calls through null).
+    const uint32_t n = g_offThreadPumps.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 3 || (n & (n - 1)) == 0) {
+        RT_LOG(RT_TAG_OS) << pump << ": refused on a host thread that does not run guest code (" << n
+                          << " so far)" << std::endl;
+    }
+    return false;
+}
+
 void OS_HLE_RestoreInterruptMirror(bool enabled) noexcept
 {
     // An idle host frame must not update another guest thread's context flags.
