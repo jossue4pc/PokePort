@@ -10,6 +10,7 @@
 #include "hle_stubs.h"
 #include "host_context.h"
 #include "guest_callback_state.h"
+#include "guest_interrupt_context.h"
 #include "runtime_log.h"
 
 extern "C" void OSExitThread_HLE_801aa0f0(CpuContext* ctx);
@@ -46,7 +47,9 @@ void SwitchKeepingAmbientContext(void* target) {
     }
     const uint32_t fpControl = MkwGetHostFpControl();
     const bool nandDraining = GuestCallbacks::nandDraining;
+    const int interruptDepth = GuestInterruptCallbackContext::ExchangeDepth(0);
     HostContext::Switch(target);
+    GuestInterruptCallbackContext::ExchangeDepth(interruptDepth);
     GuestCallbacks::nandDraining = nandDraining;
     g_currentCpuContext = ambient;
     if (ambient) {

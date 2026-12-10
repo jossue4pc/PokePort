@@ -16,6 +16,7 @@
 #include "ppc_runtime.h"
 #include "runtime_log.h"
 #include "os_internal.h"
+#include "guest_interrupt_context.h"
 
 extern "C" uint32_t SetInterruptMask_801a66e0(uint32_t mask, uint32_t enable);
 
@@ -124,6 +125,18 @@ bool OS_HLE_OnGuestThread() noexcept
 
 bool OS_HLE_DeferredPumpAllowed(const char* pump) noexcept
 {
+    if (GuestInterruptCallbackContext::Active()) {
+        // An interrupt handler is running (it re-enabled interrupts, or a GX/host wait inside it
+        // serviced timing). On hardware nothing interrupts a handler: deliver after it returns, so
+        // two handlers never interleave over the same guest state.
+        static std::atomic<uint32_t> s_nested{0};
+        const uint32_t n = s_nested.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 3 || (n & (n - 1)) == 0) {
+            RT_LOG(RT_TAG_OS) << pump << ": held until the running interrupt handler returns (" << n
+                              << " so far)" << std::endl;
+        }
+        return false;
+    }
     if (OS_HLE_OnGuestThread()) {
         return true;
     }

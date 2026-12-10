@@ -67,6 +67,20 @@ public:
 
     CpuContext* get() noexcept { return &registers_; }
 
+    // True while a callback delivered as an interrupt is running on this thread. Hardware runs
+    // interrupt handlers with MSR[EE] clear, so no other interrupt can land inside one; the deferred
+    // pumps use this to hold their deliveries until the outer handler returns.
+    static bool Active() noexcept { return t_depth > 0; }
+
+    // Guest threads are fibers on one host thread: the depth belongs to the fiber that entered the
+    // handler. The fiber manager swaps it out across a switch, so a fiber resumed while another one
+    // sits inside a (blocked) handler still gets its interrupts.
+    static int ExchangeDepth(int depth) noexcept {
+        const int previous = t_depth;
+        t_depth = depth;
+        return previous;
+    }
+
 private:
     static CpuContext InterruptedRegisters() {
         // The ambient context is the interrupted guest thread's file. Without
@@ -78,6 +92,15 @@ private:
         return seed;
     }
 
+    struct DepthScope {
+        DepthScope() noexcept { ++t_depth; }
+        ~DepthScope() { --t_depth; }
+        DepthScope(const DepthScope&) = delete;
+        DepthScope& operator=(const DepthScope&) = delete;
+    };
+    static inline thread_local int t_depth = 0;
+
+    DepthScope depth_;
     CpuContext registers_;
     CpuContextScope scope_;
 };
