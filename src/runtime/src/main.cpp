@@ -73,6 +73,7 @@
 #include "fiber_manager.h"
 #include "gx_worker.h"
 #include "hle_stubs.h"
+#include "guest_interrupt_context.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
 #include "runtime_product.h"
@@ -733,6 +734,7 @@ void WriteFatalLogImpl(std::string_view reason, std::string_view extraDetails = 
     if (cpu) {
         SystemBridge::DumpCrashHeuristics(out, cpu, missingGuestTarget);
         SystemBridge::DumpCpuState(out, cpu);
+        GuestInterruptTrace::Dump(out);
     } else {
         out << "[runtime] CPU context unavailable." << std::endl;
     }

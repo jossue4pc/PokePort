@@ -355,6 +355,7 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
     if (ctx) {
         ctx->gpr[3] = retraceValue;
         if (preCb) {
+            GuestInterruptTrace::Record(GuestInterruptTrace::kRetrace, preCb, ctx->gpr[1], ctx->lr);
             InvokeIndirectCpu(preCb, ctx);
         }
         if (postCb) {
@@ -363,6 +364,7 @@ void AdvanceRetrace(CpuContext* ctx, Clock::time_point retraceStamp, bool servic
             // (MKWii-only guard: PokéPark has no EGG sSystem and its post-retrace callback recycles frame slots.)
             uint32_t sSystemPtr = ::GuestRegion::IsMarioKart() ? Memory::Read32(kEggSSystemAddr) : 1u;
             if (sSystemPtr != 0) {
+                GuestInterruptTrace::Record(GuestInterruptTrace::kRetrace, postCb, ctx->gpr[1], ctx->lr);
                 InvokeIndirectCpu(postCb, ctx);
             }
         }

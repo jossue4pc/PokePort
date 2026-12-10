@@ -251,6 +251,7 @@ bool ProcessAlarmQueue(CpuContext* cpu, int maxToProcess)
                     try {
                         cpu->gpr[3] = alarm;
                         cpu->gpr[4] = ::Memory::Read32(kOSCurrentContextAddr);
+                        GuestInterruptTrace::Record(GuestInterruptTrace::kAlarm, handler, cpu->gpr[1], cpu->lr);
                         InvokeIndirectCpu(handler, cpu);
                         if (static const bool trace = std::getenv("MKW_ALARMLOG") != nullptr; trace) {
                             RT_LOG(RT_TAG_OS) << "[alarm] handler returned 0x" << std::hex << handler << std::dec << std::endl;

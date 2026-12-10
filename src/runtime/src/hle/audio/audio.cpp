@@ -476,6 +476,7 @@ void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
                     if (s_log && (++s_aiCallbacks % 2000u) == 0)
                         std::fprintf(stderr, "[ai] callbacks=%llu cb=0x%08X\n", static_cast<unsigned long long>(s_aiCallbacks), callback);
                 }
+                GuestInterruptTrace::Record(GuestInterruptTrace::kAudioDma, callback, cpu->gpr[1], cpu->lr);
                 InvokeIndirectCpu(callback, cpu);
                 Memory::TryWrite32(kAICallbackBusyAddr, 0);
                 AxDspHle::ServiceDeferredCallbacks();
