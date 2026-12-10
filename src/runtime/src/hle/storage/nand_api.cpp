@@ -5,8 +5,12 @@
 #include "guest_abi/guest_region.h"
 #include "nand_internal.h"
 
+#include <array>
 #include <atomic>
 #include <cerrno>
+#include <cstdio>
+#include <map>
+#include <string>
 
 namespace {
 [[maybe_unused]] bool NandTraceOn() { static const bool on = std::getenv("MKW_NANDLOG") != nullptr; return on; }
@@ -311,6 +315,96 @@ extern "C" int32_t NANDRead_HLE(uint32_t fileInfoPtr, uint32_t bufferPtr, uint32
 
 PPC_NATIVE_OVERRIDE(8019B7A4, NANDRead_HLE, int32_t, (uint32_t fileInfoPtr, uint32_t bufferPtr, uint32_t length), (fileInfoPtr, bufferPtr, length));
 
+// ---------------------------------------------------------------------------------------------------
+// PokePark save check. The game writes each save file (GD0-3, GWD, Pic0-3) as [data][32-byte trailer]
+// (fn_8000C280): it writes the data, then computes the CRC32 of the same buffer (OSCalcCRC16 in the
+// decomp is the CRC32 nibble table) and writes the trailer, whose first word is that CRC; the other 28
+// bytes are stack leftovers on hardware too. On load (fn_8000C170) a mismatch marks the save as
+// damaged. Pic0-3 in a test NAND fail it: the album buffer changes between the data write and the CRC.
+// When the trailer's CRC matches the buffer as it is now but not what was written, the data is
+// written again from the current buffer, so the file holds exactly what the game checksummed.
+// ---------------------------------------------------------------------------------------------------
+namespace {
+struct PendingSaveCheck {
+    uint32_t buffer = 0;
+    uint32_t length = 0;
+    uint32_t crc = 0;
+    long start = -1;
+};
+std::map<FILE*, PendingSaveCheck> g_pendingSaveChecks; // NAND natives run on the guest thread.
+
+uint32_t SaveCrc32(const uint8_t* data, size_t length) {
+    static const auto table = [] {
+        std::array<uint32_t, 256> t{};
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            t[i] = c;
+        }
+        return t;
+    }();
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < length; ++i) crc = table[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
+    return ~crc;
+}
+
+void CheckPokeParkSaveTrailer(FileHandle* handle, const uint8_t* trailer) {
+    auto it = g_pendingSaveChecks.find(handle->file);
+    if (it == g_pendingSaveChecks.end()) {
+        return;
+    }
+    const PendingSaveCheck pending = it->second;
+    g_pendingSaveChecks.erase(it);
+    if (std::ftell(handle->file) != pending.start + static_cast<long>(pending.length)) {
+        return; // Something else was written or seeked in between: not the data+trailer pattern.
+    }
+    const uint32_t stored = (uint32_t(trailer[0]) << 24) | (uint32_t(trailer[1]) << 16) |
+                            (uint32_t(trailer[2]) << 8) | uint32_t(trailer[3]);
+    if (stored == pending.crc || !Memory::Contains(pending.buffer, pending.length)) {
+        return;
+    }
+    const uint8_t* now = Memory::GetPointer(pending.buffer, pending.length);
+    const uint32_t nowCrc = SaveCrc32(now, pending.length);
+    const std::string name = handle->path.filename().string();
+    if (nowCrc != stored) {
+        RT_LOG(RT_TAG_NAND) << "[nand] save check: " << name << " trailer CRC 0x" << std::hex << stored
+                            << " matches neither the written data (0x" << pending.crc << ") nor the buffer now (0x"
+                            << nowCrc << std::dec << "); left as is" << std::endl;
+        return;
+    }
+    if (std::fseek(handle->file, pending.start, SEEK_SET) == 0 &&
+        std::fwrite(now, 1, pending.length, handle->file) == pending.length) {
+        std::fflush(handle->file);
+        RT_LOG(RT_TAG_NAND) << "[nand] save check: " << name << " changed in memory after it was written; rewrote "
+                            << pending.length << " bytes so the file matches its CRC 0x" << std::hex << stored
+                            << std::dec << std::endl;
+    } else {
+        std::fseek(handle->file, pending.start + static_cast<long>(pending.length), SEEK_SET);
+        RT_LOG(RT_TAG_NAND) << "[nand] save check: " << name << " could not be rewritten" << std::endl;
+    }
+}
+
+void NotePokeParkSaveWrite(FileHandle* handle, uint32_t bufferPtr, uint32_t length, const uint8_t* buffer) {
+    if (!::GuestRegion::IsPokePark()) {
+        return;
+    }
+    if (length == 32) {
+        CheckPokeParkSaveTrailer(handle, buffer);
+        return;
+    }
+    if (length < 64) {
+        g_pendingSaveChecks.erase(handle->file);
+        return;
+    }
+    const long start = std::ftell(handle->file);
+    if (start < 0) {
+        g_pendingSaveChecks.erase(handle->file);
+        return;
+    }
+    g_pendingSaveChecks[handle->file] = PendingSaveCheck{bufferPtr, length, SaveCrc32(buffer, length), start};
+}
+} // namespace
+
 static int32_t NANDWrite_HLE_Impl(uint32_t fileInfoPtr, uint32_t bufferPtr, uint32_t length) {
     if (!fileInfoPtr) {
         return NAND_RESULT_INVALID;
@@ -329,6 +423,7 @@ static int32_t NANDWrite_HLE_Impl(uint32_t fileInfoPtr, uint32_t bufferPtr, uint
         return NAND_RESULT_INVALID;
     }
     const uint8_t* buffer = Memory::GetPointer(bufferPtr, length);
+    NotePokeParkSaveWrite(handle, bufferPtr, length, buffer);
 
     size_t bytesWritten = std::fwrite(buffer, 1, length, handle->file);
     std::fflush(handle->file);
