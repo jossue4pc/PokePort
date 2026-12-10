@@ -85,6 +85,9 @@ $S.ShareShaders  = T 'Compartir caché de shaders' 'Share shader cache'
 $S.ShareDone     = T 'Listo: {0}{1}{1}Envíalo al autor del port (o adjúntalo en un issue de GitHub). Solo contiene la lista de efectos gráficos que ya se prepararon en tu PC; nada de tus partidas ni del juego. Con estas listas el port compila los shaders al arrancar y nadie tiene tirones la primera vez.' 'Done: {0}{1}{1}Send it to the port author (or attach it to a GitHub issue). It only lists the graphics effects already prepared on your PC; no saves or game data. These lists let the port compile shaders at start so nobody stutters the first time.'
 $S.ShareEmpty    = T 'Todavía no hay caché de shaders: juega un rato primero.' 'There is no shader cache yet: play for a while first.'
 
+$S.CrashFound    = T 'La última vez el juego se cerró por un error ({0}).{1}{1}¿Creo en el Escritorio un ZIP con el informe del error para que se lo mandes al autor del port?' 'Last time the game closed with an error ({0}).{1}{1}Create a ZIP with the error report on the Desktop to send to the port author?'
+$S.CrashZipped   = T 'Listo: {0}{1}{1}Mándalo por Discord o WhatsApp al autor del port. Contiene el registro del juego y una copia de su memoria en el momento del error; no incluye tus partidas.' 'Done: {0}{1}{1}Send it to the port author. It contains the game log and a copy of its memory at the moment of the error; no saves.'
+
 $S.NeedsRebuild  = T 'Hay archivos de la versión {0}: pulsa Reinstalar para aplicarla (unos minutos; tu partida se conserva). Mientras tanto puedes jugar con la versión anterior.' 'Files of version {0} are present: press Rebuild to apply it (a few minutes; your saves are kept). Until then you can keep playing the previous build.'
 
 $S.FrameMode     = T 'Fotogramas' 'Frame rate'
@@ -313,18 +316,20 @@ function Set-Progress([int]$Percent) {
 
 # --- Settings (launcher + game config) ---------------------------------------------------------------
 $script:skippedVersion = ''
+$script:crashSeen = ''
 function Get-LauncherSettings {
     if (Test-Path $SettingsPath) {
         try {
             $loaded = Get-Content $SettingsPath -Raw | ConvertFrom-Json
             if ($loaded.PSObject.Properties['skip']) { $script:skippedVersion = [string]$loaded.skip }
+            if ($loaded.PSObject.Properties['crash']) { $script:crashSeen = [string]$loaded.crash }
             return $loaded
         } catch {}
     }
     return [pscustomobject]@{ disc = '' }
 }
 function Save-LauncherSettings {
-    [pscustomobject]@{ disc = $ui.DiscBox.Text; skip = $script:skippedVersion } | ConvertTo-Json | Set-Content $SettingsPath
+    [pscustomobject]@{ disc = $ui.DiscBox.Text; skip = $script:skippedVersion; crash = $script:crashSeen } | ConvertTo-Json | Set-Content $SettingsPath
 }
 
 function Get-ConfigText { if (Test-Path $ConfigPath) { ([IO.File]::ReadAllText($ConfigPath)).TrimStart([char]0xFEFF) } else { '' } }
@@ -912,8 +917,55 @@ $ui.ShareButton.Add_Click({
     }
 })
 
+# --- Crash reports ------------------------------------------------------------------------------------
+# The runtime writes each run's transcript and, on a fatal error, crash_*.txt and mem1.bin into
+# PokePark\UserData\Logs\base_<time>_pid<pid>\ (kept 4 days). After a crash the launcher offers to zip
+# that folder to the Desktop, so a player can send it without hunting for it.
+function Find-UnreportedCrash {
+    $root = Join-Path $InstallDir 'UserData\Logs'
+    if (-not (Test-Path -LiteralPath $root)) { return $null }
+    $run = Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Get-ChildItem -LiteralPath $_.FullName -Filter 'crash_*.txt' -File -ErrorAction SilentlyContinue | Select-Object -First 1 } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $run -or $run.Name -eq $script:crashSeen) { return $null }
+    return $run
+}
+
+function Show-CrashReportOffer {
+    if ($env:POKEPARK_LAUNCHER_SNAPSHOT) { return }
+    $run = Find-UnreportedCrash
+    if (-not $run) { return }
+    $script:crashSeen = $run.Name
+    Save-LauncherSettings
+    $when = $run.LastWriteTime.ToString('g')
+    if ([Windows.MessageBox]::Show($window, ($S.CrashFound -f $when, "`r`n"), $S.Title, 'YesNo') -ne 'Yes') { return }
+    try {
+        $zip = Join-Path ([Environment]::GetFolderPath('Desktop')) ("PokePort-error-{0:yyyyMMdd_HHmm}.zip" -f $run.LastWriteTime)
+        if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+        $info = Join-Path $run.FullName 'pokeport_version.txt'
+        Set-Content -LiteralPath $info -Value "PokePort v$LocalVersion`r`nWindows $([Environment]::OSVersion.Version)`r`nCPU threads: $([Environment]::ProcessorCount)" -Encoding UTF8
+        Compress-Archive -Path (Join-Path $run.FullName '*') -DestinationPath $zip
+        $answer = [Windows.MessageBox]::Show($window, ($S.CrashZipped -f $zip, "`r`n") + "`r`n`r`n" + (T '¿Abrir la carpeta?' 'Open the folder?'), $S.Title, 'YesNo')
+        if ($answer -eq 'Yes') { Start-Process explorer.exe ('/select,"' + $zip + '"') }
+    } catch {
+        [Windows.MessageBox]::Show($window, "$($S.Failed): $($_.Exception.Message)", $S.Title) | Out-Null
+    }
+}
+
+$script:gameProcess = $null
+$gameTimer = New-Object Windows.Threading.DispatcherTimer
+$gameTimer.Interval = [TimeSpan]::FromSeconds(2)
+$gameTimer.Add_Tick({
+    if ($script:gameProcess -and -not $script:gameProcess.HasExited) { return }
+    $gameTimer.Stop()
+    $script:gameProcess = $null
+    Show-CrashReportOffer
+})
+
 $ui.PlayButton.Add_Click({
-    if (Test-Path $GameExe) { Start-Process -FilePath $GameExe -WorkingDirectory $InstallDir }
+    if (-not (Test-Path $GameExe)) { return }
+    $script:gameProcess = Start-Process -FilePath $GameExe -WorkingDirectory $InstallDir -PassThru
+    if ($script:gameProcess) { $gameTimer.Start() }
 })
 $ui.FolderButton.Add_Click({ if (Test-Path $InstallDir) { Start-Process explorer.exe $InstallDir } })
 $ui.ShortcutButton.Add_Click({
@@ -962,6 +1014,7 @@ $window.Add_ContentRendered({
             $ui.StatusText.Text = $S.Rebuilding
         } else {
             Start-UpdateCheck $false
+            Show-CrashReportOffer
         }
     }
     if ($env:POKEPARK_LAUNCHER_SNAPSHOT) {
