@@ -788,10 +788,63 @@ extern "C" void GX__InitTlutObj_80170f80(uint32_t oa, uint32_t da, uint32_t f, u
 }
 PPC_NATIVE_OVERRIDE_VOID(80170f80, GX__InitTlutObj_80170f80, (uint32_t oa, uint32_t da, uint32_t f, uint32_t e), (oa, da, f, e));
 
-static void LoadTlutImpl(uint32_t oa, uint32_t tl) { std::lock_guard<std::mutex> guard(g_tlutObjMutex); if (tl >= kMaxTluts) { RT_LOGF(RT_TAG_GX, "GXLoadTlut: invalid TLUT index %u (oa=0x%08X)\n", tl, oa); return; } auto metaIt = g_TlutObjMeta.find(oa); if (metaIt != g_TlutObjMeta.end() && metaIt->second.dirty) { if (ValidateTlutData(oa, metaIt->second)) { GXTlutObj* rebuild = CreateHostTlutObj(oa); GXInitTlutObj(rebuild, GuestToHostPtr(metaIt->second.dataAddr), (GXTlutFmt)metaIt->second.format, metaIt->second.entries); MarkHostTlutObjConstructed(oa); } metaIt->second.dirty = false; } GXTlutObj* obj = GetHostTlutObj(oa); GXLoadTlut(obj, (GXTlut)tl); }
+// The guest GXTlutObj as GXLoadTlut saw it (tlut fmt<<10, loadTlut0 = 0x64<<24 | phys>>5, numEntries).
+struct TlutObjBytes {
+    uint32_t word0 = 0;
+    uint32_t word1 = 0;
+    uint16_t entries = 0;
+};
+
+static std::optional<TlutObjBytes> CaptureTlutObjBytes(uint32_t oa) {
+    try {
+        TlutObjBytes bytes{Memory::Read32(oa), Memory::Read32(oa + 4), Memory::Read16(oa + 8)};
+        if ((bytes.word1 >> 24) == 0x64u && bytes.entries != 0) {
+            return bytes;
+        }
+    } catch (...) {
+    }
+    return std::nullopt;
+}
+
+static void RebuildHostTlutObj(uint32_t oa, TlutObjMeta& meta) {
+    if (ValidateTlutData(oa, meta)) {
+        GXTlutObj* rebuild = CreateHostTlutObj(oa);
+        GXInitTlutObj(rebuild, GuestToHostPtr(meta.dataAddr), (GXTlutFmt)meta.format, meta.entries);
+        MarkHostTlutObjConstructed(oa);
+    }
+    meta.dirty = false;
+}
+
+static void LoadTlutImpl(uint32_t oa, uint32_t tl, std::optional<TlutObjBytes> bytes) {
+    std::lock_guard<std::mutex> guard(g_tlutObjMutex);
+    if (tl >= kMaxTluts) {
+        RT_LOGF(RT_TAG_GX, "GXLoadTlut: invalid TLUT index %u (oa=0x%08X)\n", tl, oa);
+        return;
+    }
+    if (bytes) {
+        // Games copy GXTlutObj structs and reuse them for other palettes (PokePark's layouts: list rows
+        // rebound to another Pokemon, the HUD berry icon), so the host object cached for this address
+        // can describe a palette the guest no longer points at. The call-time bytes decide.
+        const uint32_t dataAddr = CanonicalizeGxMainRamAddress(0x80000000u | ((bytes->word1 & 0xFFFFFFu) << 5));
+        const uint32_t format = (bytes->word0 >> 10) & 3u;
+        TlutObjMeta& meta = GetTlutObjMeta(oa);
+        if (meta.dataAddr != dataAddr || meta.format != format || meta.entries != bytes->entries || meta.dirty) {
+            meta.dataAddr = dataAddr;
+            meta.format = format;
+            meta.entries = bytes->entries;
+            RebuildHostTlutObj(oa, meta);
+        }
+    } else if (auto metaIt = g_TlutObjMeta.find(oa); metaIt != g_TlutObjMeta.end() && metaIt->second.dirty) {
+        RebuildHostTlutObj(oa, metaIt->second);
+    }
+    GXTlutObj* obj = GetHostTlutObj(oa);
+    GXLoadTlut(obj, (GXTlut)tl);
+}
 
 extern "C" void GX__LoadTlut_80170fa8(uint32_t oa, uint32_t tl) {
-    GxWorker::Run([oa, tl] { LoadTlutImpl(oa, tl); });
+    // Like GXLoadTexObj: the object is read at call time, not when the GX worker gets to it.
+    const std::optional<TlutObjBytes> bytes = CaptureTlutObjBytes(oa);
+    GxWorker::Run([oa, tl, bytes] { LoadTlutImpl(oa, tl, bytes); });
     try { uint32_t gd = Memory::Read32(kGXDataPtrAddr); if (gd) Memory::Write16(gd + 2, 0); } catch (...) {}
 }
 PPC_NATIVE_OVERRIDE_VOID(80170fa8, GX__LoadTlut_80170fa8, (uint32_t oa, uint32_t tl), (oa, tl));
