@@ -532,6 +532,12 @@ void SetVoicesVolume(float volume) noexcept {
 }
 
 void TickGuest() noexcept {
+    // The sound player chain below is Mario Kart Wii's (nw4r SoundArchivePlayer at 0x809C2898). In
+    // other games that identity resolves to the absent-address scratch page; following pointers from
+    // there and writing volumes back could only ever hit unrelated guest memory.
+    if (!::GuestRegion::IsMarioKart()) {
+        return;
+    }
     const bool attenuated = ShouldAttenuate();
     const uint32_t soundPlayerArray = ResolveSoundPlayerArray();
     if (soundPlayerArray == 0) {
