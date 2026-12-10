@@ -10,8 +10,8 @@
     4. replace them; on any failure restore the backup, so the folder is never left half-updated;
     5. keep the modification time of unchanged files (so the next build only recompiles what changed)
        and invalidate only the build steps the update affects.
-  Never touched: PokePark\ (installed game, saves, settings), game\ (extracted disc), .build\toolchain,
-  .build\deps, .build\native. The installed PokePark.exe keeps working until a new build succeeds.
+  Never touched: PokePark\ and PokePark2\ (installed games, saves, settings), game\ and game2\ (extracted
+  discs), .build\toolchain, .build\deps, .build\native, .build\pokepark2. The installed PokePark.exe keeps working until a new build succeeds.
   Output protocol as Build-PokePark.ps1: ##STEP / ##PROGRESS / ##ERROR / ##FINISHED.
 #>
 [CmdletBinding()]
@@ -206,7 +206,12 @@ try {
     Out-Line "$changed file(s) changed."
 
     # The game is rebuilt from the new sources; the disc stays extracted.
-    foreach ($id in @('translate', 'build', 'install')) { Remove-Item -LiteralPath (Join-Path $StateDir "$id.ok") -ErrorAction SilentlyContinue }
+    # Every game's state: PokéPark 1 in .build\state, the others in .build\<game>\state.
+    $gameStates = @($StateDir) + @(Get-ChildItem -LiteralPath $BuildRoot -Directory -ErrorAction SilentlyContinue |
+        ForEach-Object { Join-Path $_.FullName 'state' } | Where-Object { Test-Path -LiteralPath $_ })
+    foreach ($dir in $gameStates) {
+        foreach ($id in @('translate', 'build', 'install')) { Remove-Item -LiteralPath (Join-Path $dir "$id.ok") -ErrorAction SilentlyContinue }
+    }
     if ($oldDeps -ne (Get-PinnedLines (Join-Path $Root 'src\Launcher\Prepare-Dependencies.ps1') 'https://|Uris|Pins')) {
         Remove-Item -LiteralPath (Join-Path $StateDir 'deps.ok') -ErrorAction SilentlyContinue
         Out-Line 'The third-party libraries changed and will be downloaded again.'

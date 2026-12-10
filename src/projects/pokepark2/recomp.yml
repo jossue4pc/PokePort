@@ -15,7 +15,7 @@ memory:
 
 inputs:
   dol:
-    path: ../game/sys/main.dol   # extracted from the player's own disc by the launcher
+    path: ../game2/sys/main.dol   # extracted from the player's own disc by the launcher (Build-PokePark.ps1 -Game pokepark2)
     sha256: 056bc55e257fcfd27f036f420eae678cde13670b6a117c87d59b08d033407ea4
 
 translation:
@@ -31,8 +31,8 @@ runtime:
     - runtime/src/hle/gx
 
 output:
-  root: generated
+  root: ../.build/pokepark2/ws/generated   # MKW_GENERATED_ROOT = .build/pokepark2/ws
   functions: functions
   runtime_config: RuntimeConfig.h
   data_initializer: data_sections_init.cpp
-  base_manifest: ../build_pokepark2/base/pokepark2_base_manifest.json
+  base_manifest: ../.build/pokepark2/ws/base/pokepark2_base_manifest.json

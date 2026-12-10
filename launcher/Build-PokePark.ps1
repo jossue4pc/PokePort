@@ -11,16 +11,24 @@
     build      compile the runtime and the translated game (.build\native)
     install    assemble the playable folder PokePark\ (executable, DLLs, fonts, settings)
 
+  -Game pokepark2 builds PokéPark 2 instead, in its own folders: game2\, PokePark2\ and .build\pokepark2\
+  (toolchain and libraries are shared).
+
   Nothing from the game is shipped with this repository: the disc image is read on this machine only.
   The launcher (PokeParkLauncher.ps1) runs this script and parses its "##" progress lines.
 
 .EXAMPLE
   .\Build-PokePark.ps1 -Disc "D:\Games\PokePark Wii (USA).rvz"
 .EXAMPLE
+  .\Build-PokePark.ps1 -Game pokepark2 -Disc "D:\Games\PokePark 2 (USA).nkit.iso"
+.EXAMPLE
   .\Build-PokePark.ps1 -ExtractedDir "D:\Games\PokePark_extracted"   # a folder with sys\main.dol and files\
 #>
 [CmdletBinding()]
 param(
+    # Which game to build. PokéPark 1 keeps the original folder layout (game\, PokePark\, .build\native...).
+    [ValidateSet('pokepark', 'pokepark2')]
+    [string]$Game = 'pokepark',
     [string]$Disc,
     [string]$ExtractedDir,
     # Reuse an existing toolchain folder (llvm-mingw-*\bin, cmake-*\bin, ninja.exe, dotnet\dotnet.exe).
@@ -38,8 +46,21 @@ $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 # --- Pinned facts ----------------------------------------------------------------------------------
-$GameId = 'R8AE01'
-$DolSha256 = 'fc4da6227007b0492c6b2ebe24939c5bd530e129572d8d1f61b3f6c9fe9acc84'   # PokePark Wii (USA) Rev 0
+$Games = @{
+    pokepark = @{
+        GameId = 'R8AE01'; Name = "PokePark Wii: Pikachu's Adventure (USA)"; Exe = 'PokePark'
+        DolSha256 = 'fc4da6227007b0492c6b2ebe24939c5bd530e129572d8d1f61b3f6c9fe9acc84'   # USA Rev 0
+        Project = 'projects/pokepark/recomp.yml'; Seed = 'pokepark-r8ae01 seed v1'
+    }
+    pokepark2 = @{
+        GameId = 'S2LE01'; Name = 'PokePark 2: Wonders Beyond (USA)'; Exe = 'PokePark2'
+        DolSha256 = '056bc55e257fcfd27f036f420eae678cde13670b6a117c87d59b08d033407ea4'   # USA
+        Project = 'projects/pokepark2/recomp.yml'; Seed = 'pokepark2-s2le01 seed v1'
+    }
+}
+$GameInfo = $Games[$Game]
+$GameId = $GameInfo.GameId
+$DolSha256 = $GameInfo.DolSha256
 $LlvmMingwVersion = '20261006'
 $CMakeVersion = '4.4.4'
 $NinjaVersion = '1.13.2'
@@ -57,16 +78,29 @@ $Urls = @{
 $Root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $Src = Join-Path $Root 'src'
 $BuildRoot = Join-Path $Root '.build'
-$StateDir = Join-Path $BuildRoot 'state'
 $Downloads = Join-Path $BuildRoot 'downloads'
-$GameDir = Join-Path $Root 'game'
-$InstallDir = Join-Path $Root 'PokePark'
-$NativeDir = Join-Path $BuildRoot 'native'
+if ($Game -eq 'pokepark') {
+    $StateDir = Join-Path $BuildRoot 'state'
+    $GameDir = Join-Path $Root 'game'
+    $InstallDir = Join-Path $Root 'PokePark'
+    $NativeDir = Join-Path $BuildRoot 'native'
+    $GeneratedRoot = $Src                      # src\generated
+} else {
+    # Every other game lives in its own folders, so building one never touches another's files.
+    $GameBuildRoot = Join-Path $BuildRoot $Game
+    $StateDir = Join-Path $GameBuildRoot 'state'
+    $GameDir = Join-Path $Root 'game2'        # must match inputs.dol.path in projects\pokepark2\recomp.yml
+    $InstallDir = Join-Path $Root 'PokePark2'
+    $NativeDir = Join-Path $GameBuildRoot 'native'
+    $GeneratedRoot = Join-Path $GameBuildRoot 'ws'   # ws\generated (output.root in the manifest)
+}
+$Generated = Join-Path $GeneratedRoot 'generated'
+$ExeName = $GameInfo.Exe
 $DepsDir = Join-Path $BuildRoot 'deps'
 if (-not $ToolchainDir) { $ToolchainDir = Join-Path $BuildRoot 'toolchain' }
 $ToolchainDir = [IO.Path]::GetFullPath($ToolchainDir)
 if ($Jobs -le 0) { $Jobs = [Math]::Max(1, [Environment]::ProcessorCount) }
-foreach ($dir in @($BuildRoot, $StateDir, $Downloads)) { [IO.Directory]::CreateDirectory($dir) | Out-Null }
+foreach ($dir in @($BuildRoot, (Join-Path $BuildRoot 'state'), $StateDir, $Downloads)) { [IO.Directory]::CreateDirectory($dir) | Out-Null }
 
 # --- Output protocol (read by the launcher) ---------------------------------------------------------
 function Step([string]$Id, [string]$Text) { Write-Output "##STEP $Id $Text" }
@@ -83,10 +117,16 @@ function Write-TextFile([string]$Path, [string]$Text) {
     [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding($false)))
 }
 
-function Test-StepDone([string]$Id) { (-not $Clean) -and (Test-Path -LiteralPath (Join-Path $StateDir "$Id.ok")) }
-function Set-StepDone([string]$Id) { Set-Content -LiteralPath (Join-Path $StateDir "$Id.ok") -Value (Get-Date -Format o) }
+# The toolchain and the libraries are shared by every game; the other steps are per game.
+$SharedStateDir = Join-Path $BuildRoot 'state'
+function Get-StepFile([string]$Id) {
+    $dir = $(if ($Id -eq 'toolchain' -or $Id -eq 'deps') { $SharedStateDir } else { $StateDir })
+    return (Join-Path $dir "$Id.ok")
+}
+function Test-StepDone([string]$Id) { (-not $Clean) -and (Test-Path -LiteralPath (Get-StepFile $Id)) }
+function Set-StepDone([string]$Id) { Set-Content -LiteralPath (Get-StepFile $Id) -Value (Get-Date -Format o) }
 function Reset-StepsFrom([string[]]$Ids) {
-    foreach ($id in $Ids) { Remove-Item -LiteralPath (Join-Path $StateDir "$id.ok") -ErrorAction SilentlyContinue }
+    foreach ($id in $Ids) { Remove-Item -LiteralPath (Get-StepFile $id) -ErrorAction SilentlyContinue }
 }
 
 # Windows PowerShell 5.1 turns every stderr line of a native program into an ErrorRecord, which
@@ -204,7 +244,7 @@ function Remove-GameDir {
 }
 
 function Invoke-DiscStep {
-    Step 'disc' 'Reading your PokePark disc image'
+    Step 'disc' 'Reading your disc image'
     if ($ExtractedDir) {
         $source = [IO.Path]::GetFullPath($ExtractedDir)
         if (-not (Test-Path (Join-Path $source 'sys\main.dol'))) { throw "No sys\main.dol in $source." }
@@ -224,9 +264,9 @@ function Invoke-DiscStep {
         $match = [regex]::Match($info, '(?m)^Game ID: (\S+)')
         if (-not $match.Success) { throw "This file is not a readable Wii disc image.`n$info" }
         if ($match.Groups[1].Value -ne $GameId) {
-            throw "This disc is $($match.Groups[1].Value); the port needs PokePark Wii: Pikachu's Adventure (USA, $GameId)."
+            throw "This disc is $($match.Groups[1].Value); this port needs $($GameInfo.Name), $GameId."
         }
-        Info "Disc: PokePark Wii (USA) $GameId"
+        Info "Disc: $($GameInfo.Name) $GameId"
         Remove-GameDir
         Info 'Extracting the disc (a few minutes)...'
         Invoke-Tool $nodtool @('extract', $image, $GameDir, '-q') 'nodtool extract'
@@ -235,9 +275,10 @@ function Invoke-DiscStep {
     if (-not (Test-Path $dol)) { throw "The extracted disc has no sys\main.dol." }
     $hash = Get-FileSha256 $dol
     if ($hash -ne $DolSha256) {
-        throw "Unsupported game version (main.dol SHA-256 $hash). The port supports PokePark Wii (USA, Rev 0)."
+        throw "Unsupported game version (main.dol SHA-256 $hash). The port supports $($GameInfo.Name)."
     }
-    Info 'Game version verified (USA, Rev 0).'
+    Info "Game version verified ($($GameInfo.Name))."
+
     $sourceRecord = $(if ($ExtractedDir) { 'dir:' + [IO.Path]::GetFullPath($ExtractedDir) } else { 'img:' + [IO.Path]::GetFullPath($Disc) })
     Write-TextFile (Join-Path $StateDir 'disc_source.txt') $sourceRecord
     Reset-StepsFrom @('translate', 'build', 'install')
@@ -253,16 +294,18 @@ function Invoke-TranslateStep {
     Invoke-Tool $tc.Dotnet @('build', $cli, '-c', 'Release', '-v', 'quiet', '-nologo') 'Building the translator'
     $dll = Join-Path $Src 'translator\src\Translator.Cli\bin\Release\net8.0\Translator.Cli.dll'
     Progress 26
-    $project = 'projects/pokepark/recomp.yml'
+    $project = $GameInfo.Project
+    $gen = $(if ($Game -eq 'pokepark') { 'generated' } else { $Generated -replace '\\', '/' })
+    [IO.Directory]::CreateDirectory($Generated) | Out-Null
     Push-Location $Src
     try {
-        Invoke-Tool $tc.Dotnet @($dll, 'translate-recursive', '0x80004050', '--project', $project, '--outdir', 'generated/functions',
-            '--output-metadata', 'generated/base_translation_output.json', '--production-source-bundle', 'generated/base_translation_sources.bin',
+        Invoke-Tool $tc.Dotnet @($dll, 'translate-recursive', '0x80004050', '--project', $project, '--outdir', "$gen/functions",
+            '--output-metadata', "$gen/base_translation_output.json", '--production-source-bundle', "$gen/base_translation_sources.bin",
             '--no-function-files', '--prune-stale') 'Translating main.dol'
         Progress 34
         Invoke-Tool $tc.Dotnet @($dll, 'generate-data-init', '--project', $project) 'Generating the data initializer'
-        Invoke-Tool $tc.Dotnet @($dll, 'emit-build-shards', '--project', $project, '--base-metadata', 'generated/base_translation_output.json',
-            '--base-functions-dir', 'generated/functions', '--native-source-dir', 'runtime/src', '--out', 'generated/build_shards') 'Splitting the build'
+        Invoke-Tool $tc.Dotnet @($dll, 'emit-build-shards', '--project', $project, '--base-metadata', "$gen/base_translation_output.json",
+            '--base-functions-dir', "$gen/functions", '--native-source-dir', 'runtime/src', '--out', "$gen/build_shards") 'Splitting the build'
     } finally {
         Pop-Location
     }
@@ -280,7 +323,8 @@ function Invoke-BuildStep {
         $arguments = Get-MkwNativeConfigureArguments -SourceDirectory (Join-Path $Src 'runtime') -BuildDirectory $NativeDir `
             -Ninja $tc.Ninja -CCompiler (Join-Path $tc.LlvmBin 'x86_64-w64-mingw32-clang.exe') `
             -CxxCompiler (Join-Path $tc.LlvmBin 'x86_64-w64-mingw32-clang++.exe') `
-            -ResourceCompiler (Join-Path $tc.LlvmBin 'x86_64-w64-mingw32-windres.exe') -DependenciesDirectory $DepsDir
+            -ResourceCompiler (Join-Path $tc.LlvmBin 'x86_64-w64-mingw32-windres.exe') -DependenciesDirectory $DepsDir `
+            -AdditionalArguments @("-DMKW_GENERATED_ROOT=$($GeneratedRoot -replace '\\', '/')")
         Invoke-Tool $tc.CMake $arguments 'Configuring the build'
     }
     Progress 42
@@ -346,7 +390,7 @@ function Invoke-InstallStep {
     $staging = Join-Path $InstallDir '.staging'
     if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
     [IO.Directory]::CreateDirectory($staging) | Out-Null
-    Copy-Item -LiteralPath $exe -Destination (Join-Path $staging 'PokePark.exe') -Force
+    Copy-Item -LiteralPath $exe -Destination (Join-Path $staging "$ExeName.exe") -Force
     Get-ChildItem -LiteralPath $NativeDir -Filter '*.dll' | Copy-Item -Destination $staging -Force
     # Audio DSP coefficient ROM (Dolphin's free replacement) and aurora's initial pipeline cache.
     foreach ($file in @('dsp_coef.bin', 'initial_pipeline_cache.db')) {
@@ -356,9 +400,9 @@ function Invoke-InstallStep {
     if (-not (Test-Path (Join-Path $staging 'dsp_coef.bin'))) {
         Copy-Item -LiteralPath (Join-Path $Src 'runtime\assets\dsp\dsp_coef.bin') -Destination $staging -Force
     }
-    $running = Get-Process -Name 'PokePark' -ErrorAction SilentlyContinue |
+    $running = Get-Process -Name $ExeName -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -and $_.Path.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase) }
-    if ($running) { throw 'PokePark is running. Close the game and try again.' }
+    if ($running) { throw "$ExeName is running. Close the game and try again." }
     foreach ($file in Get-ChildItem -LiteralPath $staging -File) {
         Move-Item -LiteralPath $file.FullName -Destination (Join-Path $InstallDir $file.Name) -Force
     }
@@ -385,7 +429,7 @@ function Invoke-InstallStep {
         Info 'Shader cache reset (old Mario Kart Wii seed removed).'
     }
     [IO.Directory]::CreateDirectory($cacheDir) | Out-Null
-    Write-TextFile $seedMarker 'pokepark-r8ae01 seed v1'
+    Write-TextFile $seedMarker $GameInfo.Seed
     $versionFile = Join-Path $Root 'VERSION'
     if (Test-Path -LiteralPath $versionFile) {
         Write-TextFile (Join-Path $StateDir 'built_version.txt') ((Get-Content -LiteralPath $versionFile -Raw).Trim())

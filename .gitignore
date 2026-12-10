@@ -1,6 +1,8 @@
 # Everything produced from the player's own disc stays local and must never be committed.
 /game/
 /PokePark/
+/game2/
+/PokePark2/
 /.build/
 /build_pokepark/
 /src/generated/
