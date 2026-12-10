@@ -12,6 +12,8 @@ public enum GuestRegion
     PokeParkU = 3,
     /// <summary>Rabbids Go Home (RGWE41): same, column generated from LynWiiRetail.elf's symbols.</summary>
     RabbidsU = 4,
+    /// <summary>PokéPark 2 (S2LE01): column carried over from PokéPark 1 by code matching (pokepark2 tools).</summary>
+    PokeParkU2 = 5,
 }
 
 public static class GuestRegions
@@ -27,6 +29,7 @@ public static class GuestRegions
         "RMCP01" => GuestRegion.Pal,
         "R8AE01" => GuestRegion.PokeParkU,
         "RGWE41" => GuestRegion.RabbidsU,
+        "S2LE01" => GuestRegion.PokeParkU2,
         { } id when id.StartsWith("RMC", StringComparison.Ordinal) =>
             throw new InvalidDataException($"Mario Kart Wii release '{gameId}' is not supported."),
         _ => GuestRegion.Pal,

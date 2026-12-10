@@ -25,8 +25,9 @@ enum class Id : uint8_t {
     PokeParkU = 3,
     // Rabbids Go Home (RGWE41): same idea, column generated from LynWiiRetail.elf's symbols.
     RabbidsU = 4,
+    PokeParkU2 = 5,
 };
-inline constexpr size_t kCount = 5;
+inline constexpr size_t kCount = 6;
 // Columns >= kFirstOtherGame are other games, not MKWii regions.
 inline constexpr size_t kFirstOtherGame = 3;
 
@@ -142,6 +143,8 @@ inline Id Current() noexcept { return static_cast<Id>(kMkwGuestRegion); }
 inline bool IsMarioKart() noexcept { return static_cast<size_t>(Current()) < kFirstOtherGame; }
 inline bool IsPokePark() noexcept { return Current() == Id::PokeParkU; }
 inline bool IsRabbids() noexcept { return Current() == Id::RabbidsU; }
+// PokéPark 2 (S2LE01). Kept apart from IsPokePark(): several PokéPark paths use PokéPark 1 addresses directly.
+inline bool IsPokePark2() noexcept { return Current() == Id::PokeParkU2; }
 
 template <uint32_t Pal>
 inline uint32_t Address() noexcept {
