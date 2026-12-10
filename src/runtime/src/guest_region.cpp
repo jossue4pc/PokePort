@@ -16,6 +16,9 @@ const Facts kFacts[kCount] = {
     // module tables sit right above it, in what is IOS memory on hardware.
     {"RGWE41", 'E', 0x52475745u, 0u, 0x806D7EE0u, "USA", "RVL-001(USA)", "LU", "NTSC", "US", 0x80005F90u, 0x0037161Fu, 0x80606EA0u, false,
      0x81490000u, 0x817EC760u, 0x933E0000u, 0x00680000u},
+    // PokéPark 2: arena lo = OSInit's align32(0x805C00D0) (stack top from __init_registers, OSInit at
+    // 0x8028C580). TMD asks for IOS56 like PokéPark 1. DummyCommandBlock carried over from PokéPark 1's.
+    {"S2LE01", 'E', 0x53324C45u, 0u, 0x805C00E0u, "USA", "RVL-001(USA)", "LU", "NTSC", "US", 0x80004050u, 0x0038161Du, 0x805031A0u, true, 0u, 0u, 0u, 0u},
 };
 
 const Facts& CurrentFacts() noexcept { return kFacts[static_cast<size_t>(Current())]; }
