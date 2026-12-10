@@ -947,11 +947,11 @@ function Start-BannerMotion {
     $ui.CloudShift.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $null)
     $ui.PortalSpin.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, $null)
     if ($script:game.Id -eq 'pokepark') {
-        $a = New-Object Windows.Media.Animation.DoubleAnimation(0, -1000, [TimeSpan]::FromSeconds(90))
+        $a = New-Object Windows.Media.Animation.DoubleAnimation(0, -1000, [Windows.Duration][TimeSpan]::FromSeconds(90))
         $a.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
         $ui.CloudShift.BeginAnimation([Windows.Media.TranslateTransform]::XProperty, $a)
     } else {
-        $a = New-Object Windows.Media.Animation.DoubleAnimation(0, 360, [TimeSpan]::FromSeconds(40))
+        $a = New-Object Windows.Media.Animation.DoubleAnimation(0, 360, [Windows.Duration][TimeSpan]::FromSeconds(40))
         $a.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
         $ui.PortalSpin.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, $a)
     }
@@ -980,11 +980,11 @@ function Show-Channel($Game) {
         $ease = New-Object Windows.Media.Animation.CubicEase
         $ease.EasingMode = 'EaseOut'
         foreach ($p in @([Windows.Media.ScaleTransform]::ScaleXProperty, [Windows.Media.ScaleTransform]::ScaleYProperty)) {
-            $a = New-Object Windows.Media.Animation.DoubleAnimation(0.9, 1.0, $d)
+            $a = New-Object Windows.Media.Animation.DoubleAnimation(0.9, 1.0, [Windows.Duration]$d)
             $a.EasingFunction = $ease
             $ui.ChannelScale.BeginAnimation($p, $a)
         }
-        $f = New-Object Windows.Media.Animation.DoubleAnimation(0.0, 1.0, $d)
+        $f = New-Object Windows.Media.Animation.DoubleAnimation(0.0, 1.0, [Windows.Duration]$d)
         $ui.ChannelView.BeginAnimation([Windows.UIElement]::OpacityProperty, $f)
     }
     Start-BannerMotion
@@ -995,7 +995,7 @@ function Show-Home {
     $ui.HomeView.Visibility = 'Visible'
     Update-Tiles
     if ($animate) {
-        $f = New-Object Windows.Media.Animation.DoubleAnimation(0.0, 1.0, [TimeSpan]::FromMilliseconds(180))
+        $f = New-Object Windows.Media.Animation.DoubleAnimation(0.0, 1.0, [Windows.Duration][TimeSpan]::FromMilliseconds(180))
         $ui.HomeView.BeginAnimation([Windows.UIElement]::OpacityProperty, $f)
     }
 }
@@ -1053,7 +1053,7 @@ function Set-MailState([bool]$HasMail) {
     if ($animate) {
         if ($HasMail) {
             # A slow pulse, the way the Wii Menu's envelope blinks for new mail.
-            $a = New-Object Windows.Media.Animation.DoubleAnimation(1.0, 0.25, [TimeSpan]::FromSeconds(1.1))
+            $a = New-Object Windows.Media.Animation.DoubleAnimation(1.0, 0.25, [Windows.Duration][TimeSpan]::FromSeconds(1.1))
             $a.AutoReverse = $true
             $a.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
             $ui.MailBadge.BeginAnimation([Windows.UIElement]::OpacityProperty, $a)
