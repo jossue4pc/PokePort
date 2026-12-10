@@ -1,15 +1,29 @@
-# Publishes a GitHub release whenever a version tag (vX.Y.Z) is pushed.
+# Publishes a GitHub release for the version in VERSION.
+# - Pushing a version tag (vX.Y.Z) publishes that tag, as before.
+# - Pushing to main a commit that changes VERSION (or this workflow) publishes v<VERSION> by itself: the
+#   workflow creates the tag. If that tag already exists, nothing is published again.
 # The ZIP is the tagged source tree (no game files exist in this repository); the release text comes from
-# docs/release-notes/<tag>.md. GitHub computes the asset's SHA-256 digest, which the launcher's updater verifies.
+# docs/release-notes/<tag>.md. GitHub computes the asset's SHA-256 digest, which the launcher's updater verifies;
+# a .sha256 asset covers the launcher's fallback when the API is rate-limited.
 name: Release
 
 on:
   push:
     tags:
       - 'v*'
+    branches:
+      - main
+    paths:
+      - VERSION
+      - .github/workflows/release.yml
+  workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -19,37 +33,56 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check that VERSION matches the tag
+      - name: Work out the tag
+        id: tag
         run: |
           version="$(tr -d '\r\n' < VERSION)"
-          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
-            echo "VERSION (${version}) does not match the tag (${GITHUB_REF_NAME})." >&2
-            exit 1
+          tag="v${version}"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            if [ "${tag}" != "${GITHUB_REF_NAME}" ]; then
+              echo "VERSION (${version}) does not match the tag (${GITHUB_REF_NAME})." >&2
+              exit 1
+            fi
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          elif git ls-remote --exit-code --tags origin "refs/tags/${tag}" > /dev/null; then
+            echo "${tag} already exists: nothing to publish."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "${tag}" -m "PokePort ${tag}" "${GITHUB_SHA}"
+            git push origin "refs/tags/${tag}"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
       - name: Build the release ZIP
+        if: steps.tag.outputs.publish == 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          git archive --format=zip --prefix="PokePort-${GITHUB_REF_NAME}/" \
-            -o "PokePort-${GITHUB_REF_NAME}.zip" "${GITHUB_REF_NAME}"
+          git archive --format=zip --prefix="PokePort-${TAG}/" -o "PokePort-${TAG}.zip" "${TAG}"
           # The launcher reads this when the GitHub API is rate-limited (it then has no asset digest).
-          sha256sum "PokePort-${GITHUB_REF_NAME}.zip" > "PokePort-${GITHUB_REF_NAME}.zip.sha256"
-          ls -l "PokePort-${GITHUB_REF_NAME}.zip"
-          cat "PokePort-${GITHUB_REF_NAME}.zip.sha256"
+          sha256sum "PokePort-${TAG}.zip" > "PokePort-${TAG}.zip.sha256"
+          ls -l "PokePort-${TAG}.zip"
+          cat "PokePort-${TAG}.zip.sha256"
 
       - name: Publish the release
+        if: steps.tag.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          notes="docs/release-notes/${GITHUB_REF_NAME}.md"
+          notes="docs/release-notes/${TAG}.md"
           if [ ! -f "${notes}" ]; then
-            printf 'PokePort %s\n' "${GITHUB_REF_NAME}" > /tmp/notes.md
+            printf 'PokePort %s\n' "${TAG}" > /tmp/notes.md
             notes=/tmp/notes.md
           fi
-          if gh release view "${GITHUB_REF_NAME}" > /dev/null 2>&1; then
+          if gh release view "${TAG}" > /dev/null 2>&1; then
             # A release made by hand for this tag: refresh its text and asset.
-            gh release edit "${GITHUB_REF_NAME}" --title "PokePort ${GITHUB_REF_NAME}" --notes-file "${notes}" --latest
-            gh release upload "${GITHUB_REF_NAME}" "PokePort-${GITHUB_REF_NAME}.zip" "PokePort-${GITHUB_REF_NAME}.zip.sha256" --clobber
+            gh release edit "${TAG}" --title "PokePort ${TAG}" --notes-file "${notes}" --latest
+            gh release upload "${TAG}" "PokePort-${TAG}.zip" "PokePort-${TAG}.zip.sha256" --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" "PokePort-${GITHUB_REF_NAME}.zip" "PokePort-${GITHUB_REF_NAME}.zip.sha256" \
-              --title "PokePort ${GITHUB_REF_NAME}" --notes-file "${notes}" --latest
+            gh release create "${TAG}" "PokePort-${TAG}.zip" "PokePort-${TAG}.zip.sha256" \
+              --title "PokePort ${TAG}" --notes-file "${notes}" --latest
           fi
