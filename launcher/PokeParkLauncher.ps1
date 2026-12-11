@@ -377,7 +377,11 @@ foreach ($g in $Games.Values) { $script:model[$g.Id] = @{ Steps = @{}; Percent =
         <Button x:Name="TilePokePark" Style="{StaticResource Tile}" Margin="7">
           <Grid>
             <Rectangle Fill="{StaticResource MeadowArt}" RadiusX="14" RadiusY="14"/>
-            <Border x:Name="ChipPokePark" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="8" CornerRadius="9" Padding="8,1" Background="#E6FFFFFF">
+            <Border x:Name="CoverPokePark" Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0" Width="70" Height="98" CornerRadius="5" BorderBrush="White" BorderThickness="2">
+              <Border.Background><ImageBrush x:Name="CoverPokeParkImage" Stretch="UniformToFill"/></Border.Background>
+              <Border.Effect><DropShadowEffect ShadowDepth="2" BlurRadius="8" Color="#000000" Opacity="0.35"/></Border.Effect>
+            </Border>
+            <Border x:Name="ChipPokePark" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8" CornerRadius="9" Padding="8,1" Background="#E6FFFFFF">
               <TextBlock x:Name="ChipPokeParkText" FontSize="11" FontWeight="SemiBold" Foreground="#3F7A26"/>
             </Border>
             <StackPanel VerticalAlignment="Bottom" Margin="12,0,0,9">
@@ -393,7 +397,11 @@ foreach ($g in $Games.Values) { $script:model[$g.Id] = @{ Steps = @{}; Percent =
         <Button x:Name="TilePokePark2" Style="{StaticResource Tile}" Margin="7">
           <Grid>
             <Rectangle Fill="{StaticResource PortalArt}" RadiusX="14" RadiusY="14"/>
-            <Border x:Name="ChipPokePark2" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="8" CornerRadius="9" Padding="8,1" Background="#E6FFFFFF">
+            <Border x:Name="CoverPokePark2" Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0" Width="70" Height="98" CornerRadius="5" BorderBrush="White" BorderThickness="2">
+              <Border.Background><ImageBrush x:Name="CoverPokePark2Image" Stretch="UniformToFill"/></Border.Background>
+              <Border.Effect><DropShadowEffect ShadowDepth="2" BlurRadius="8" Color="#000000" Opacity="0.35"/></Border.Effect>
+            </Border>
+            <Border x:Name="ChipPokePark2" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8" CornerRadius="9" Padding="8,1" Background="#E6FFFFFF">
               <TextBlock x:Name="ChipPokePark2Text" FontSize="11" FontWeight="SemiBold" Foreground="#5A48B8"/>
             </Border>
             <StackPanel VerticalAlignment="Bottom" Margin="12,0,0,9">
@@ -508,6 +516,10 @@ foreach ($g in $Games.Values) { $script:model[$g.Id] = @{ Steps = @{}; Percent =
             </Grid>
           </Grid>
         </Border>
+        <Border x:Name="BannerCover" Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,44,0" Width="128" Height="178" CornerRadius="8" BorderBrush="White" BorderThickness="3">
+              <Border.Background><ImageBrush x:Name="BannerCoverImage" Stretch="UniformToFill"/></Border.Background>
+              <Border.Effect><DropShadowEffect ShadowDepth="2" BlurRadius="8" Color="#000000" Opacity="0.35"/></Border.Effect>
+            </Border>
         <StackPanel Margin="34,0,0,24" VerticalAlignment="Bottom">
           <TextBlock x:Name="BannerTitle" FontSize="44" FontWeight="Bold" Foreground="White">
             <TextBlock.Effect><DropShadowEffect x:Name="BannerTitleShadow" ShadowDepth="2" BlurRadius="6" Color="#2C5A16" Opacity="0.8"/></TextBlock.Effect>
@@ -682,6 +694,89 @@ $ui.NotesButton.Content = $S.SeeNotes
 $ui.UpdateButton.Content = $S.UpdateNow
 $ui.LaterButton.Content = $S.Later
 $ui.SkipButton.Content = $S.Skip
+
+# --- Covers ------------------------------------------------------------------------------------------
+# Box art is never shipped with the port. Like Dolphin, the launcher downloads each game's cover from GameTDB
+# (by game ID) the first time it opens and keeps it in .build\covers; without internet the drawn art stays.
+$CoverDir = Join-Path $LogDir 'covers'
+$CoverUrls = @('https://art.gametdb.com/wii/coverHQ/US/{0}.png', 'https://art.gametdb.com/wii/coverM/US/{0}.png',
+               'https://art.gametdb.com/wii/cover/US/{0}.png')
+if ($env:POKEPORT_COVER_URL) { $CoverUrls = @($env:POKEPORT_COVER_URL) }
+function Get-CoverPath($Game) { Join-Path $CoverDir "$($Game.Code).png" }
+function Get-CoverImage($Game) {
+    $path = Get-CoverPath $Game
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try {
+        # From memory, so the file is not kept locked.
+        $stream = New-Object IO.MemoryStream(, [IO.File]::ReadAllBytes($path))
+        $image = New-Object Windows.Media.Imaging.BitmapImage
+        $image.BeginInit()
+        $image.CacheOption = [Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+        $image.StreamSource = $stream
+        $image.EndInit()
+        $image.Freeze()
+        return $image
+    } catch {
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue   # damaged download: fetch again next time
+        return $null
+    }
+}
+function Show-Cover($Border, $Brush, $Image) {
+    $Brush.ImageSource = $Image
+    $Border.Visibility = $(if ($Image) { 'Visible' } else { 'Collapsed' })
+}
+function Update-Covers {
+    Show-Cover $ui.CoverPokePark $ui.CoverPokeParkImage (Get-CoverImage $Games.pokepark)
+    Show-Cover $ui.CoverPokePark2 $ui.CoverPokePark2Image (Get-CoverImage $Games.pokepark2)
+    Show-Cover $ui.BannerCover $ui.BannerCoverImage (Get-CoverImage $script:game)
+}
+
+$script:coverQueue = New-Object Collections.Queue
+$script:coverTask = $null
+$script:coverJob = $null
+$coverTimer = New-Object Windows.Threading.DispatcherTimer
+$coverTimer.Interval = [TimeSpan]::FromMilliseconds(300)
+function Start-NextCoverDownload {
+    $script:coverTask = $null
+    while ($script:coverQueue.Count -gt 0) {
+        $job = $script:coverQueue.Dequeue()
+        try {
+            $client = New-UpdateClient $false
+            $script:coverJob = $job
+            $script:coverTask = $client.GetByteArrayAsync($job.Url)
+            return
+        } catch {}
+    }
+    $coverTimer.Stop()
+}
+$coverTimer.Add_Tick({
+    $task = $script:coverTask
+    if ($task -and -not $task.IsCompleted) { return }
+    if ($task) {
+        $job = $script:coverJob
+        $bytes = $(if ($task.Status -eq 'RanToCompletion') { $task.Result } else { $null })
+        # A real PNG (signature 89 50 4E 47) of a sensible size; anything else is an error page.
+        if ($bytes -and $bytes.Length -gt 2000 -and $bytes[0] -eq 0x89 -and $bytes[1] -eq 0x50) {
+            try {
+                [IO.Directory]::CreateDirectory($CoverDir) | Out-Null
+                [IO.File]::WriteAllBytes((Get-CoverPath $job.Game), $bytes)
+                Update-Covers
+            } catch {}
+            # This game is done: drop its remaining (smaller) fallbacks.
+            $rest = @($script:coverQueue.ToArray() | Where-Object { $_.Game.Id -ne $job.Game.Id })
+            $script:coverQueue.Clear()
+            foreach ($r in $rest) { $script:coverQueue.Enqueue($r) }
+        }
+    }
+    Start-NextCoverDownload
+})
+function Start-CoverDownloads {
+    foreach ($g in $Games.Values) {
+        if (Test-Path -LiteralPath (Get-CoverPath $g)) { continue }
+        foreach ($url in $CoverUrls) { $script:coverQueue.Enqueue([pscustomobject]@{ Game = $g; Url = ($url -f $g.Code) }) }
+    }
+    if ($script:coverQueue.Count -gt 0) { Start-NextCoverDownload; if ($script:coverTask) { $coverTimer.Start() } }
+}
 
 # --- Clock -------------------------------------------------------------------------------------------
 function Update-Clock {
@@ -971,6 +1066,7 @@ function Show-Channel($Game) {
     $ui.BannerTitleShadow.Color = [Windows.Media.ColorConverter]::ConvertFromString($(if ($isMeadow) { '#2C5A16' } else { '#120F38' }))
     $ui.DiscHeader.Text = (T 'Tu disco de {0} (USA, {1})' 'Your {0} disc (USA, {1})') -f $Game.Title, $Game.Code
     $ui.DiscBox.Text = $script:discs[$Game.Id]
+    Show-Cover $ui.BannerCover $ui.BannerCoverImage (Get-CoverImage $Game)
     Show-GameState
     $ui.HomeView.Visibility = 'Collapsed'
     $ui.ChannelView.Visibility = 'Visible'
@@ -1642,6 +1738,7 @@ function Save-Snapshot {
 
 $window.Add_ContentRendered({
     Update-Tiles
+    Update-Covers
     if ($env:POKEPARK_LAUNCHER_SNAPSHOT) {
         switch ($env:POKEPARK_LAUNCHER_VIEW) {
             'pokepark'  { Show-Channel $Games.pokepark }
@@ -1660,10 +1757,12 @@ $window.Add_ContentRendered({
             Show-Channel $target
             Start-Build $target
             Set-Status $target.Id $S.Rebuilding
+            Start-CoverDownloads
             return
         }
     }
     Start-UpdateCheck $false
+    Start-CoverDownloads
     foreach ($g in $Games.Values) { Show-CrashReportOffer $g }
 })
 $window.Add_Closing({

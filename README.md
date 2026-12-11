@@ -85,6 +85,7 @@ PokePort, con **Buscar actualizaciones**). Si la hay, el sobre se ilumina y apar
 - [aurora](https://github.com/encounter/aurora) — GX sobre WebGPU/Dawn (MIT).
 - [nod](https://github.com/encounter/nod) — lectura de imágenes de disco de Wii (nodtool).
 - [Dolphin](https://github.com/dolphin-emu/dolphin) — fuentes de sistema libres (GPL-2.0-or-later).
+- [GameTDB](https://www.gametdb.com) — las carátulas que el lanzador descarga en tu PC al abrirse (no se incluyen en el port).
 - Proyecto de decompilación de PokéPark Wii (SephDB) — mapa de símbolos.
 
 ## Aviso legal
