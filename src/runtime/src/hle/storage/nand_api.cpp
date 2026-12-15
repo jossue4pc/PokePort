@@ -385,7 +385,8 @@ void CheckPokeParkSaveTrailer(FileHandle* handle, const uint8_t* trailer) {
 }
 
 void NotePokeParkSaveWrite(FileHandle* handle, uint32_t bufferPtr, uint32_t length, const uint8_t* buffer) {
-    if (!::GuestRegion::IsPokePark()) {
+    // PokePark 2 saves through the same pair of functions (fn_8000F6E0 / fn_8000F5D0, identical code).
+    if (!::GuestRegion::IsPokePark() && !::GuestRegion::IsPokePark2()) {
         return;
     }
     if (length == 32) {
