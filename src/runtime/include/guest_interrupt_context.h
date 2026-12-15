@@ -14,7 +14,10 @@
 // callbacks), written into fatal logs: a crash right after one points at it, and the stack pointer
 // it ran on shows whether it could have overwritten the interrupted function's frames.
 namespace GuestInterruptTrace {
-enum Kind : uint32_t { kInterrupt = 1, kAlarm = 2, kRetrace = 3, kAudioDma = 4 };
+// Thread events share the ring so a crash log shows interrupts and switches in one order:
+// kSwitchOut = a guest thread leaves for `target`, kResume = it runs again, kLoadContext =
+// SelectThread loaded a fiberless thread's saved registers over the running one.
+enum Kind : uint32_t { kInterrupt = 1, kAlarm = 2, kRetrace = 3, kAudioDma = 4, kSwitchOut = 5, kResume = 6, kLoadContext = 7 };
 struct Entry {
     int64_t nanoseconds;
     uint32_t kind;
@@ -40,13 +43,13 @@ inline void Dump(std::ostream& out) {
     }
     const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
-    static const char* const kNames[] = {"?", "interrupt", "alarm", "retrace", "ai-dma"};
-    out << "[runtime] last " << count << " interrupt deliveries (oldest first):" << std::endl;
+    static const char* const kNames[] = {"?", "interrupt", "alarm", "retrace", "ai-dma", "switch-to", "resume", "load-ctx"};
+    out << "[runtime] last " << count << " interrupt deliveries and thread switches (oldest first):" << std::endl;
     for (uint32_t i = end - count; i != end; ++i) {
         const Entry& e = g_entries[i % g_entries.size()];
         char line[160];
         std::snprintf(line, sizeof(line), "[runtime]   -%8.3f ms %-9s target=0x%08X r1=0x%08X lr=0x%08X",
-                      static_cast<double>(now - e.nanoseconds) / 1e6, kNames[e.kind < 5 ? e.kind : 0], e.target,
+                      static_cast<double>(now - e.nanoseconds) / 1e6, kNames[e.kind < 8 ? e.kind : 0], e.target,
                       e.r1, e.lr);
         out << line << std::endl;
     }

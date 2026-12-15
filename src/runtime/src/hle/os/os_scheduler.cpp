@@ -1,5 +1,6 @@
 // SelectThread scheduler, OSWakeupThread and the OSMutex primitives.
 
+#include <atomic>
 #include <cstdint>
 #include <iostream>
 
@@ -8,6 +9,7 @@
 #include "hle_stubs.h"
 #include "ppc_runtime.h"
 #include "fiber_manager.h"
+#include "guest_interrupt_context.h"
 #include "runtime_log.h"
 #include "os_internal.h"
 #include "guest_function_imports.h"
@@ -353,6 +355,15 @@ extern "C" void SelectThread_801a9c08(CpuContext* ctx)
         if (!Fiber::GuestFiberManager::HasFiber(nextThread)) {
             // No fiber for target thread - this can happen if the thread was created
             // by translated code that didn't go through our HLE. Just continue.
+            // OSLoadContext replaces the caller's whole register file (r1 included) with the target's
+            // saved one, so translated code above this frame resumes on the wrong stack: report it.
+            static std::atomic<uint32_t> s_noFiberLoads{0};
+            const uint32_t n = s_noFiberLoads.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (n <= 4 || (n & (n - 1)) == 0) {
+                RT_LOG(RT_TAG_OS) << "SelectThread: thread 0x" << std::hex << nextThread << " has no fiber; loading its context"
+                                  << " over running thread 0x" << runningContext << std::dec << " (" << n << " so far)" << std::endl;
+            }
+            GuestInterruptTrace::Record(GuestInterruptTrace::kLoadContext, nextThread, cpu->gpr[1], cpu->lr);
             cpu->gpr[3] = nextThread;
             OS__LoadContext_801a1f58(cpu);
             return;

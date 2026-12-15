@@ -248,9 +248,15 @@ extern "C" uint32_t LCStoreData_HLE_801a18dc(CpuContext* ctx)
     return pagesQueued;
 }
 
-extern "C" uint32_t LCQueueLength_HLE_801a197c(CpuContext*)
+extern "C" uint32_t LCQueueLength_HLE_801a197c(CpuContext* ctx)
 {
     // We execute LC transfers synchronously, so the DMA queue is always drained.
+    // A CpuContext* native's C++ return value is discarded by its thunk: the guest only sees r3.
+    // Leaving r3 alone made "while (LCQueueLength() != 0) OSYieldThread();" (PokePark's model
+    // drawing, fn_801F9DF0 / fn_80036E90) see a stale pointer and yield the CPU on every call.
+    if (ctx) {
+        ctx->gpr[3] = 0;
+    }
     return 0;
 }
 

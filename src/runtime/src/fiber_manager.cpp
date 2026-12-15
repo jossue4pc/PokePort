@@ -455,6 +455,7 @@ void GuestFiberManager::SwitchToThread(uint32_t guestThreadAddr, CpuContext* cpu
 
     if (cpu) {
         callerContext = *cpu;
+        GuestInterruptTrace::Record(GuestInterruptTrace::kSwitchOut, guestThreadAddr, cpu->gpr[1], cpu->lr);
     }
     
     {
@@ -547,6 +548,7 @@ void GuestFiberManager::SwitchToThread(uint32_t guestThreadAddr, CpuContext* cpu
             if (it != s_fibers.end()) {
                 if (cpu) {
                     *cpu = it->second.cpuContext;
+                    GuestInterruptTrace::Record(GuestInterruptTrace::kResume, previousThread, cpu->gpr[1], cpu->lr);
                     MkwApplyHostNiMode(cpu->fpscr);
                 }
                 it->second.state = ThreadState::RUNNING;
