@@ -769,15 +769,7 @@ PPC_NATIVE_OVERRIDE_VOID(80170cbc, GX__GetTexObjLODAll_80170cbc, (uint32_t oa, u
 // TLUT (Texture Lookup Table)
 // ============================================================================
 
-extern "C" void GX__InitTlutObj_80170f80(uint32_t oa, uint32_t da, uint32_t f, uint32_t e) {
-    // Mirror the SDK's guest GXTlutObj bytes (tlut fmt<<10, loadTlut0 = 0x64<<24 | phys>>5, numEntries),
-    // so a game that copies the object (PokePark's layouts do) still carries a decodable descriptor.
-    try {
-        Memory::Write32(oa, (f & 3u) << 10);
-        Memory::Write32(oa + 4, (0x64u << 24) | (((da & 0x3FFFFFFFu) >> 5) & 0xFFFFFFu));
-        Memory::Write16(oa + 8, static_cast<uint16_t>(e));
-    } catch (...) {}
-    GX_DEFER_CALL(GX__InitTlutObj_80170f80, oa, da, f, e);
+static void InitTlutObjImpl(uint32_t oa, uint32_t da, uint32_t f, uint32_t e) {
     std::lock_guard<std::mutex> guard(g_tlutObjMutex); GXTlutObj* obj = CreateHostTlutObj(oa); TlutObjMeta& meta = GetTlutObjMeta(oa);
     meta.dataAddr=CanonicalizeGxMainRamAddress(da); meta.format=f; meta.entries=(u16)e; meta.dirty=false;
     // Leave the object unconstructed on a bad descriptor. A later GXLoadTlut
@@ -785,6 +777,20 @@ extern "C" void GX__InitTlutObj_80170f80(uint32_t oa, uint32_t da, uint32_t f, u
     // instead of aurora reading entries*2 bytes off an unvalidated pointer.
     if (!ValidateTlutData(oa, meta)) return;
     GXInitTlutObj(obj, GuestToHostPtr(da), (GXTlutFmt)f, (u16)e); MarkHostTlutObjConstructed(oa);
+}
+
+extern "C" void GX__InitTlutObj_80170f80(uint32_t oa, uint32_t da, uint32_t f, uint32_t e) {
+    // Mirror the SDK's guest GXTlutObj bytes (tlut fmt<<10, loadTlut0 = 0x64<<24 | phys>>5, numEntries),
+    // so a game that copies the object (PokePark's layouts do) still carries a decodable descriptor.
+    // Guest memory is written here, at call time, and never from the GX worker: the object is often a
+    // local, and a late write lands on whatever frame reuses that stack (saved r28-r30 overwritten with
+    // 0x00000800 0x64xxxxxx 0x0010: the Floatzel / Bulbasaur crashes).
+    try {
+        Memory::Write32(oa, (f & 3u) << 10);
+        Memory::Write32(oa + 4, (0x64u << 24) | (((da & 0x3FFFFFFFu) >> 5) & 0xFFFFFFu));
+        Memory::Write16(oa + 8, static_cast<uint16_t>(e));
+    } catch (...) {}
+    GxWorker::Run([oa, da, f, e] { InitTlutObjImpl(oa, da, f, e); });
 }
 PPC_NATIVE_OVERRIDE_VOID(80170f80, GX__InitTlutObj_80170f80, (uint32_t oa, uint32_t da, uint32_t f, uint32_t e), (oa, da, f, e));
 
