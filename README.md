@@ -18,7 +18,7 @@ Port nativo para PC de *PokéPark Wii: Pikachu's Adventure* (USA), hecho por fan
 
 ### PokéPark 2: Wonders Beyond (en desarrollo)
 El lanzador también tiene un canal para *PokéPark 2: Wonders Beyond* (USA, `S2LE01`). **Todavía está en pruebas**:
-el código del juego ya se traduce entero, pero puede no arrancar o fallar. Se instala aparte (`game2\`, `PokePark2\`)
+ya arranca y se puede jugar (probado hasta la primera zona), pero puede fallar. Se instala aparte (`game2\`, `PokePark2\`)
 y no toca PokéPark Wii.
 
 ## Requisitos
@@ -109,8 +109,8 @@ code is translated to C++ and compiled for Windows instead of being emulated.
 · internal resolution up to your display (or 2x–4x) · PC controller/keyboard as a configurable virtual Wii Remote (real
 Wii Remotes over Bluetooth should work, untested) · audio, videos, saving, HOME menu · in-game settings with **F10**.
 
-**PokéPark 2: Wonders Beyond** (USA, `S2LE01`) has its own channel in the launcher. It is **still in testing**: the
-whole game code translates, but it may not start or may crash. It installs separately (`game2\`, `PokePark2\`).
+**PokéPark 2: Wonders Beyond** (USA, `S2LE01`) has its own channel in the launcher. It is **still in testing**:
+it boots and is playable (tested up to the first area), but it may crash. It installs separately (`game2\`, `PokePark2\`).
 
 **Requirements:** Windows 10/11 x64, a DirectX 12/Vulkan GPU, ~10 GB free, internet during the first install, and your
 PokéPark Wii (USA, Rev 0) disc image.
